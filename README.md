@@ -60,6 +60,7 @@ In `~/.pi/agent/settings.json` or a project's `.pi/settings.json`:
 - **`cheap` works without config:** the cheapest model of your current provider, priced from Pi's model catalog (subscription providers borrow the list price of the same model id).
 - **Roles** set model, tools, extra instructions, and thinking level. Without `tools`, a child gets the tools the main agent has active. `tools` picks from every tool the main session can run, globs allowed (`mcp__github__*`); built-ins the main agent has switched off (`grep`, `find`, `ls`) run on the child's own copy.
 - `codemode` and `tool_search` cannot be proxied, so a child that gets them runs its own copy; the main session's tools behind them (MCP and the like) come along and still run on the main session.
-- Children never get subagent tools (from this or other subagent extensions).
+- **Inherited extension tools load on demand.** Without a role `tools` list, a child declares the built-in tools up front; extension and MCP tools are listed by name in its prompt and loaded with `tool_search` when needed, so their full definitions are not sent on every request. Tools switched on in the main session while a child runs (for example by pi-web-access's `web_enable`) reach the child too.
+- Children never get subagent tools (from this or other subagent extensions) or background-job tools (`bg_run` and friends), whose wake-ups would go to the main conversation.
 - Transcripts: `~/.pi/agent/lean-subagents/sessions/`.
 - Tool descriptions list your roles and tiers; run `/reload` after changing them.

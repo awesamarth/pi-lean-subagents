@@ -308,6 +308,10 @@ export class Manager {
 		const agentDir = getAgentDir();
 		const settingsManager = SettingsManager.create(cwd, agentDir);
 		const rolePrompt = child.req.roleConfig?.prompt;
+		const deferred = child.req.tools.deferred;
+		const moreTools = deferred.length
+			? `<more-tools>\nThese tools are available but not loaded; load one with tool_search (search by its name) before using it:\n${deferred.map((t) => `- ${t.name}: ${t.summary}`).join("\n")}\n</more-tools>`
+			: undefined;
 		const resourceLoader = new DefaultResourceLoader({
 			cwd,
 			agentDir,
@@ -317,7 +321,12 @@ export class Manager {
 			extensionFactories: child.req.tools.extensions,
 			noPromptTemplates: true,
 			noThemes: true,
-			appendSystemPromptOverride: (base) => [...base, CHILD_INSTRUCTIONS, ...(rolePrompt ? [rolePrompt] : [])],
+			appendSystemPromptOverride: (base) => [
+				...base,
+				CHILD_INSTRUCTIONS,
+				...(moreTools ? [moreTools] : []),
+				...(rolePrompt ? [rolePrompt] : []),
+			],
 		});
 		await resourceLoader.reload();
 		const sessionDir = join(agentDir, "lean-subagents", "sessions");

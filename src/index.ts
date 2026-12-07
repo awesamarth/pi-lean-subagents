@@ -201,7 +201,7 @@ export default function leanSubagents(pi: ExtensionAPI) {
 			name: "subagent_send",
 			label: "Message subagent",
 			description:
-				"Send a message to a subagent. Answers its pending question; steers it if running (interrupt:true aborts its current step and redirects it); continues it with a follow-up if it finished.",
+				"Send a message to a subagent. Answers its pending question; steers it if running (interrupt:true aborts its current step and redirects it); continues it with a follow-up if it finished. A follow-up keeps everything the subagent has read so far: good for work that builds on it, wasteful for unrelated work (spawn a fresh one).",
 			parameters: Type.Object({
 				id: Type.Number(),
 				message: Type.String(),

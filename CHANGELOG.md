@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1] - 2026-12-07
+
+- Inherited extension and MCP tools are deferred in children: listed by name in the child's prompt, loaded with `tool_search` on demand. Role `tools` lists still declare everything they name.
+- Children pick up tools switched on in the main session while they run, so loaders such as pi-web-access's `web_enable` work from a child (before, the tools were enabled in the main session only).
+- Children no longer get background-job tools (`bg_run`, `bg_status`, `bg_kill`).
+- `subagent_send` notes that a follow-up keeps everything the child has read, so unrelated work should go to a fresh child.
+
 ## [0.1.0] - 2026-12-06
 
 - First release: `subagent_spawn`, `subagent_status`, `subagent_send`, `subagent_stop`, and `ask_parent` for children.
