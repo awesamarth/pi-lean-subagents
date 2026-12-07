@@ -11,6 +11,7 @@ import {
 	SessionManager,
 	SettingsManager,
 	type ToolDefinition,
+	type ToolLoadout,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { BUILTIN_TOOLS, type Config, type RoleConfig } from "./config.ts";
@@ -86,10 +87,27 @@ export interface Host {
 	notify(child: Child, kind: "finished" | "asking"): void;
 }
 
+const JOB_TOOLS = ["bg_run", "bg_status", "bg_kill"];
+const JOBS_MARKER = "background_jobs";
+
+/** Deferred marker that tool_search finds; loading it reveals the child's background-job tools. */
+function jobsMarker(): InlineExtension {
+	return (pi) =>
+		pi.registerTool({
+			name: JOBS_MARKER,
+			label: "Background jobs",
+			description:
+				"Background jobs: bg_run starts a long command (dev server, build, test suite, download) without waiting and wakes you when it finishes or prints a line matching wake_on; bg_status shows its output; bg_kill stops it. Your jobs report to you. Ending your turn waits for them, and for the first wake-up of wake_on jobs. Jobs still running when you finish are stopped, so say so if the other agent expects something you started to keep running.",
+			parameters: Type.Object({}),
+			exposure: "deferred",
+			execute: async () => ({ content: [{ type: "text", text: "Use bg_run, bg_status and bg_kill." }], details: {} }),
+		});
+}
+
 /** Warn a child this long before its run's time limit: 5 minutes, or a fifth of a short limit. */
 const warnBeforeMs = (minutes: number) => Math.min(5 * 60_000, (minutes * 60_000) / 5);
 
-function childInstructions(minutes: number, jobs: boolean): string {
+function childInstructions(minutes: number): string {
 	return [
 		"<subagent>",
 		"You are a subagent: another agent started you to do one task. Do the task directly with your tools.",
@@ -98,11 +116,6 @@ function childInstructions(minutes: number, jobs: boolean): string {
 		...(minutes > 0
 			? [
 					`Each run is limited to ${minutes} minutes; you get a warning ${Math.round(warnBeforeMs(minutes) / 60_000)} minutes before. When warned, wrap up: report what is done and what is left.`,
-				]
-			: []),
-		...(jobs
-			? [
-					"Your background jobs report to you. Ending your turn waits for them, and for the first wake-up of jobs started with wake_on. Jobs still running when you finish are stopped, so say so if the other agent expects something you started to keep running.",
 				]
 			: []),
 		"</subagent>",
@@ -340,7 +353,10 @@ export class Manager {
 		const settingsManager = SettingsManager.create(cwd, agentDir);
 		const rolePrompt = child.req.roleConfig?.prompt;
 		const jobs = child.req.tools.extensionPaths.length > 0;
-		const deferred = child.req.tools.deferred;
+		const deferred = [
+			...child.req.tools.deferred,
+			...(jobs ? [{ name: "bg_run, bg_status, bg_kill", summary: `background jobs; load with tool_search "background jobs"` }] : []),
+		];
 		const moreTools = deferred.length
 			? `<more-tools>\nThese tools are available but not loaded; load one with tool_search (search by its name) before using it:\n${deferred.map((t) => `- ${t.name}: ${t.summary}`).join("\n")}\n</more-tools>`
 			: undefined;
@@ -350,13 +366,13 @@ export class Manager {
 			settingsManager,
 			// Extension code (hooks, widgets, sounds) stays in the parent; its tools reach the child as proxies.
 			noExtensions: true,
-			extensionFactories: [...child.req.tools.extensions, ...(jobs ? [this.holdForWakes(child)] : [])],
+			extensionFactories: [...child.req.tools.extensions, ...(jobs ? [this.holdForWakes(child), jobsMarker()] : [])],
 			additionalExtensionPaths: child.req.tools.extensionPaths,
 			noPromptTemplates: true,
 			noThemes: true,
 			appendSystemPromptOverride: (base) => [
 				...base,
-				childInstructions(this.host.config().timeoutMinutes, jobs),
+				childInstructions(this.host.config().timeoutMinutes),
 				...(moreTools ? [moreTools] : []),
 				...(rolePrompt ? [rolePrompt] : []),
 			],
@@ -375,7 +391,7 @@ export class Manager {
 			model,
 			thinkingLevel: child.req.thinking as never,
 			tools: toolSelection([...child.req.tools.names, "ask_parent"]),
-			customTools: [...child.req.tools.proxies, this.askParentTool(child)],
+			customTools: [...child.req.tools.proxies, this.askParentTool(child, jobs)],
 			resourceLoader,
 			sessionManager,
 			settingsManager,
@@ -435,8 +451,16 @@ export class Manager {
 		this.changed();
 	}
 
-	private askParentTool(child: Child): ToolDefinition {
+	private askParentTool(child: Child, jobs: boolean): ToolDefinition {
 		return {
+			// Background-job tools stay hidden (no declarations, no prompt rules) until the child loads them
+			// through tool_search, which activates the deferred `background_jobs` marker.
+			...(jobs && {
+				prepareLoadout: (loadout: ToolLoadout) =>
+					loadout.declared.some((t) => t.name === JOBS_MARKER)
+						? { hiddenDeclarations: [JOBS_MARKER] }
+						: { hiddenDeclarations: loadout.declared.map((t) => t.name).filter((n) => JOB_TOOLS.includes(n)) },
+			}),
 			name: "ask_parent",
 			label: "Ask parent",
 			description:

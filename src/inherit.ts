@@ -99,7 +99,7 @@ export function planTools(pi: ExtensionAPI, ctx: ExtensionToolContext, requested
 	// Tools switched on in the parent while the child runs (for example by a loader such as web_enable, whose call
 	// runs on the parent) are added to the child too.
 	if (!requested) extensions.push(followParent(pi, ctx, new Set([...names, ...proxied, ...BUILTINS])));
-	if (deferred.length && !names.includes("tool_search")) {
+	if ((deferred.length || extensionPaths.size) && !names.includes("tool_search")) {
 		extensions.push(ORCHESTRATORS.tool_search!());
 		names.push("tool_search");
 	}

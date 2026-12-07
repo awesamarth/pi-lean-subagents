@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.3] - 2026-12-07
+
+- Background-job tools in children are hidden until loaded with `tool_search`, along with pi-background's prompt rules: about 850 fewer tokens on every child request (11.9k → 11.0k in a measured child). Children still find them on their own.
+
 ## [0.1.2] - 2026-12-07
 
 - Children get background jobs again, done right: a child runs its own copy of pi-background, so job results, `wake_on` matches and stall warnings reach the child instead of the main conversation. Ending its turn waits for its jobs, including the first wake-up of `wake_on` jobs; jobs still running when the child finishes (or when Pi exits) are stopped.
