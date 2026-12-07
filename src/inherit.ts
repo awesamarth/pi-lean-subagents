@@ -9,11 +9,13 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOLS } from "./config.ts";
 
+/** Tools a child never gets: spawning more agents (no nesting), from this or any other subagent extension. */
+const NO_NESTING = /^(subagent|subagents_.*|subagent_.*|contact_supervisor|bg_wait|ask_parent)$/;
 /**
- * Tools a child never gets: spawning more agents (no nesting), from this or any other subagent extension, and
- * background jobs, whose wake-up messages would go to the parent's conversation instead of the child's.
+ * Tools that wake the session they run in (pi-background's jobs). Proxied, their wake-ups would reach the parent,
+ * so the child loads the extension that registered them and its jobs report to the child.
  */
-const NO_NESTING = /^(subagent|subagents_.*|subagent_.*|contact_supervisor|bg_wait|ask_parent|bg_run|bg_status|bg_kill)$/;
+const OWN_COPY = new Set(["bg_run", "bg_status", "bg_kill"]);
 /** Built-in tools a child can run on its own copy when the parent has them switched off. */
 const BUILTINS = new Set(BUILTIN_TOOLS);
 /** Tools that run other tools. They cannot be proxied, so the child runs its own copy on top of proxies. */
@@ -29,6 +31,8 @@ export interface ToolPlan {
 	proxies: ToolDefinition[];
 	/** The child's own copies of orchestrator tools (codemode, tool_search). */
 	extensions: InlineExtension[];
+	/** Extension files the child loads itself (see OWN_COPY). */
+	extensionPaths: string[];
 	/** Requested tools the child cannot get. */
 	missing: string[];
 	/** Inherited extension tools left out of the declared set; the child loads them with tool_search. */
@@ -69,11 +73,15 @@ export function planTools(pi: ExtensionAPI, ctx: ExtensionToolContext, requested
 	const proxies: ToolDefinition[] = [];
 	const extensions: InlineExtension[] = [];
 	const deferred: ToolPlan["deferred"] = [];
+	const extensionPaths = new Set<string>();
 	const proxied = new Set<string>();
 	for (const name of new Set(wanted)) {
 		if (NO_NESTING.test(name)) continue;
 		const info = infos.get(name);
-		if (callable.has(name) && info) {
+		if (OWN_COPY.has(name) && info?.sourceInfo?.path) {
+			extensionPaths.add(info.sourceInfo.path);
+			names.push(name);
+		} else if (callable.has(name) && info) {
 			proxied.add(name);
 			if (!requested && !BUILTINS.has(name)) {
 				proxies.push(proxyTool(ctx, info, "deferred"));
@@ -100,12 +108,12 @@ export function planTools(pi: ExtensionAPI, ctx: ExtensionToolContext, requested
 	if (extensions.length) {
 		for (const info of infos.values()) {
 			const hidden = info.exposure === "codemode" || info.exposure === "deferred";
-			if (hidden && callable.has(info.name) && !proxied.has(info.name) && !NO_NESTING.test(info.name)) {
+			if (hidden && callable.has(info.name) && !proxied.has(info.name) && !NO_NESTING.test(info.name) && !OWN_COPY.has(info.name)) {
 				proxies.push(proxyTool(ctx, info, info.exposure));
 			}
 		}
 	}
-	return { names, proxies, extensions, missing, deferred };
+	return { names, proxies, extensions, extensionPaths: [...extensionPaths], missing, deferred };
 }
 
 function followParent(pi: ExtensionAPI, ctx: ExtensionToolContext, known: Set<string>): InlineExtension {
@@ -114,7 +122,7 @@ function followParent(pi: ExtensionAPI, ctx: ExtensionToolContext, known: Set<st
 			const active = new Set(pi.getActiveTools());
 			const fresh = pi
 				.getAllTools()
-				.filter((t) => active.has(t.name) && !known.has(t.name) && !NO_NESTING.test(t.name) && t.exposure === "direct");
+				.filter((t) => active.has(t.name) && !known.has(t.name) && !NO_NESTING.test(t.name) && !OWN_COPY.has(t.name) && t.exposure === "direct");
 			if (!fresh.length) return;
 			for (const info of fresh) {
 				known.add(info.name);

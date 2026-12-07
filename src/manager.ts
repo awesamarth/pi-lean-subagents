@@ -6,6 +6,7 @@ import {
 	createAgentSession,
 	DefaultResourceLoader,
 	getAgentDir,
+	type InlineExtension,
 	type ModelRuntime,
 	SessionManager,
 	SettingsManager,
@@ -85,11 +86,28 @@ export interface Host {
 	notify(child: Child, kind: "finished" | "asking"): void;
 }
 
-const CHILD_INSTRUCTIONS = `<subagent>
-You are a subagent: another agent started you to do one task. Do the task directly with your tools.
-Your final message is handed back to that agent as your result, so end with a complete, self-contained answer.
-If you are blocked on a decision you cannot make yourself, call ask_parent instead of guessing.
-</subagent>`;
+/** Warn a child this long before its run's time limit: 5 minutes, or a fifth of a short limit. */
+const warnBeforeMs = (minutes: number) => Math.min(5 * 60_000, (minutes * 60_000) / 5);
+
+function childInstructions(minutes: number, jobs: boolean): string {
+	return [
+		"<subagent>",
+		"You are a subagent: another agent started you to do one task. Do the task directly with your tools.",
+		"Your final message is handed back to that agent as your result, so end with a complete, self-contained answer.",
+		"If you are blocked on a decision you cannot make yourself, call ask_parent instead of guessing.",
+		...(minutes > 0
+			? [
+					`Each run is limited to ${minutes} minutes; you get a warning ${Math.round(warnBeforeMs(minutes) / 60_000)} minutes before. When warned, wrap up: report what is done and what is left.`,
+				]
+			: []),
+		...(jobs
+			? [
+					"Your background jobs report to you. Ending your turn waits for them, and for the first wake-up of jobs started with wake_on. Jobs still running when you finish are stopped, so say so if the other agent expects something you started to keep running.",
+				]
+			: []),
+		"</subagent>",
+	].join("\n");
+}
 
 export class Manager {
 	readonly children = new Map<number, Child>();
@@ -187,11 +205,11 @@ export class Manager {
 		if (child.state === "running" || child.state === "asking") await child.session?.abort();
 	}
 
-	dispose() {
-		for (const c of this.children.values()) {
-			c.stoppedBy = "agent";
-			c.session?.dispose();
-		}
+	async dispose() {
+		const children = [...this.children.values()];
+		for (const c of children) c.stoppedBy = "agent";
+		await Promise.all(children.map((c) => this.stopJobs(c)));
+		for (const c of children) c.session?.dispose();
 		this.children.clear();
 		this.listeners.clear();
 	}
@@ -271,19 +289,31 @@ export class Manager {
 						void session.abort();
 					}, minutes * 60_000)
 				: undefined;
+		const warning =
+			minutes > 0
+				? setTimeout(() => {
+						const left = Math.round(warnBeforeMs(minutes) / 60_000);
+						session
+							.steer(
+								`[time limit] About ${left} minute${left === 1 ? "" : "s"} left in this run. Wrap up now: stop or finish what you are doing and report what is done and what is left.`,
+							)
+							.catch(() => {});
+					}, minutes * 60_000 - warnBeforeMs(minutes))
+				: undefined;
 		try {
 			await session.prompt(input);
 		} catch (error) {
 			child.error = errorText(error);
 		} finally {
 			if (timer) clearTimeout(timer);
+			if (warning) clearTimeout(warning);
 		}
 		const last = [...session.messages].reverse().find((m) => m.role === "assistant") as AssistantMessage | undefined;
 		if (child.redirect !== undefined && last?.stopReason === "aborted") child.state = "running";
 		else if (child.stoppedBy) child.state = "stopped";
 		else if (child.timedOut) {
 			child.state = "failed";
-			child.error = `timed out after ${minutes} min`;
+			child.error = `timed out after ${minutes} min (leanSubagents.timeoutMinutes); a follow-up with subagent_send continues it with its context`;
 		} else if (child.error || last?.stopReason === "error") {
 			child.state = "failed";
 			child.error ??= last?.errorMessage ?? "unknown error";
@@ -296,6 +326,7 @@ export class Manager {
 	}
 
 	private finish(child: Child) {
+		void this.stopJobs(child);
 		const silent = child.awaited > 0 || child.stoppedBy === "agent";
 		if (!silent) this.host.notify(child, "finished");
 		child.settled = true;
@@ -308,6 +339,7 @@ export class Manager {
 		const agentDir = getAgentDir();
 		const settingsManager = SettingsManager.create(cwd, agentDir);
 		const rolePrompt = child.req.roleConfig?.prompt;
+		const jobs = child.req.tools.extensionPaths.length > 0;
 		const deferred = child.req.tools.deferred;
 		const moreTools = deferred.length
 			? `<more-tools>\nThese tools are available but not loaded; load one with tool_search (search by its name) before using it:\n${deferred.map((t) => `- ${t.name}: ${t.summary}`).join("\n")}\n</more-tools>`
@@ -318,12 +350,13 @@ export class Manager {
 			settingsManager,
 			// Extension code (hooks, widgets, sounds) stays in the parent; its tools reach the child as proxies.
 			noExtensions: true,
-			extensionFactories: child.req.tools.extensions,
+			extensionFactories: [...child.req.tools.extensions, ...(jobs ? [this.holdForWakes(child)] : [])],
+			additionalExtensionPaths: child.req.tools.extensionPaths,
 			noPromptTemplates: true,
 			noThemes: true,
 			appendSystemPromptOverride: (base) => [
 				...base,
-				CHILD_INSTRUCTIONS,
+				childInstructions(this.host.config().timeoutMinutes, jobs),
 				...(moreTools ? [moreTools] : []),
 				...(rolePrompt ? [rolePrompt] : []),
 			],
@@ -349,6 +382,45 @@ export class Manager {
 		});
 		session.subscribe((event) => this.onEvent(child, event));
 		return session;
+	}
+
+	/** Stop the child's background jobs (its own pi-background copy stops them on session_shutdown). */
+	private async stopJobs(child: Child) {
+		if (!child.req.tools.extensionPaths.length || !child.session) return;
+		try {
+			await child.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		} catch {}
+	}
+
+	/**
+	 * pi-background keeps a non-interactive run open until its jobs end, except jobs started with wake_on (servers).
+	 * In a child, ending the turn to wait for such a wake-up would end the task, so hold the run until the first
+	 * wake-up of each wake_on job is queued, then let Pi continue with it.
+	 */
+	private holdForWakes(child: Child): InlineExtension {
+		return (pi) => {
+			const waiting = new Set<string>();
+			pi.on("tool_result", (event) => {
+				const input = (event.input ?? {}) as { wake_on?: string; id?: string };
+				if (event.toolName === "bg_run" && input.wake_on && !event.isError) {
+					const id = (event.details as { id?: string } | undefined)?.id;
+					if (id) waiting.add(id);
+				} else if (event.toolName === "bg_kill" && input.id) waiting.delete(input.id);
+			});
+			pi.on("message_end", (event) => {
+				const message = event.message as { role?: string; customType?: string; details?: { headline?: string } };
+				if (message.role !== "custom" || message.customType !== "background-job") return;
+				const id = /^(bg\d+)\b/.exec(message.details?.headline ?? "")?.[1];
+				if (id) waiting.delete(id);
+			});
+			// A wake-up is queued on the agent (ctx.hasPendingMessages() only counts user steering), so ask the agent.
+			const queued = () => child.session?.agent.hasQueuedMessages() ?? true;
+			pi.on("agent_before_settle", async () => {
+				while (waiting.size && !queued() && !child.timedOut && !child.stoppedBy) {
+					await new Promise((resolve) => setTimeout(resolve, 250));
+				}
+			});
+		};
 	}
 
 	private onEvent(child: Child, event: AgentSessionEvent) {

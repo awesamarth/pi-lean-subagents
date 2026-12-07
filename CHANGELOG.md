@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.2] - 2026-12-07
+
+- Children get background jobs again, done right: a child runs its own copy of pi-background, so job results, `wake_on` matches and stall warnings reach the child instead of the main conversation. Ending its turn waits for its jobs, including the first wake-up of `wake_on` jobs; jobs still running when the child finishes (or when Pi exits) are stopped.
+- The time limit is visible: the child's prompt states it, the child gets a wrap-up warning before it (5 minutes, or a fifth of short limits), `subagent_spawn` mentions it, and a timed-out result says a follow-up continues it.
+
 ## [0.1.1] - 2026-12-07
 
 - Inherited extension and MCP tools are deferred in children: listed by name in the child's prompt, loaded with `tool_search` on demand. Role `tools` lists still declare everything they name.

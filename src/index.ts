@@ -62,11 +62,11 @@ export default function leanSubagents(pi: ExtensionAPI) {
 		if (!registered) registerTools();
 		registered = true;
 	});
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", async () => {
 		if (ticker) clearInterval(ticker);
 		if (widgetTimer) clearTimeout(widgetTimer);
 		ticker = widgetTimer = undefined;
-		manager.dispose();
+		await manager.dispose();
 		ctx?.hasUI && ctx.ui.setWidget(MESSAGE_TYPE, undefined);
 	});
 
@@ -97,6 +97,9 @@ export default function leanSubagents(pi: ExtensionAPI) {
 				"Start a subagent: a separate agent that works on `task` in the background while you keep working.",
 				"It has your tools (a role can narrow them), your skills and AGENTS.md, but not this conversation unless context is 'fork'. Write a self-contained task: goal, paths, constraints, and what to report back.",
 				"Its final answer arrives as a message when it finishes. Do not poll or sleep; continue with other work or end your turn. Use wait:true only when your very next step needs the result.",
+				config().timeoutMinutes > 0
+					? `Each run stops after ${config().timeoutMinutes} minutes (the child is warned first); subagent_send continues a stopped child with its context.`
+					: "",
 				"For parallel work, call subagent_spawn several times in one response, one task per area.",
 				"model: a tier name, 'provider/id', or a model id; overrides the role's model. If the user names a model or a tier ('a cheap model'), pass it here. Default: the role's model, else your model. 'cheap' always resolves.",
 				roleLines.length ? `Roles (prefer one that fits; it sets model, tools and instructions):\n${roleLines.join("\n")}` : "No roles are configured; omit role.",
