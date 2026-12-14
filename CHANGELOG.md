@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.4] - 2026-12-15
+
+- A result that arrives while the main agent is busy waits in Pi's steering queue, which Escape clears. It used to be lost there; now it is added to the chat after the run ends (without starting a turn when you pressed Escape), so the agent sees it on your next message.
+- Some models can stream empty reasoning without end while a result waits behind the response (seen with gpt-6.3-astra: 420 empty reasoning blocks, no text, no tool call). While subagents are running or a result is waiting, a response with 50 empty reasoning blocks and nothing else is stopped with a warning, and the waiting results start a new turn.
+- `subagent_spawn` description is shorter: 517 → 420 tokens on every request. An A/B test of 40 runs (gpt-6.3-astra and gpt-6-luna; parallel spawns, a named tier, fork context, waiting, working alongside) showed no difference in how the model uses it. The time limit is still stated in the child's prompt and in a timed-out result.
+
 ## [0.1.3] - 2026-12-07
 
 - Background-job tools in children are hidden until loaded with `tool_search`, along with pi-background's prompt rules: about 850 fewer tokens on every child request (11.9k → 11.0k in a measured child). Children still find them on their own.

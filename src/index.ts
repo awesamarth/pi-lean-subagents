@@ -10,6 +10,8 @@ import { AgentsOverlay, childLine, fmtCost, fmtTime, transcriptText } from "./ui
 
 const MESSAGE_TYPE = "lean-subagent";
 const MAX_RESULT_CHARS = 30_000;
+/** Empty thinking blocks in one response, with no text or tool call, that count as a stalled response. */
+const STALL_BLOCKS = 50;
 
 export default function leanSubagents(pi: ExtensionAPI) {
 	let ctx: ExtensionContext | undefined;
@@ -28,11 +30,47 @@ export default function leanSubagents(pi: ExtensionAPI) {
 		config,
 		notify: (child, kind) => {
 			const content = kind === "asking" ? askText(child) : resultText(child);
-			pi.sendMessage(
-				{ customType: MESSAGE_TYPE, content, display: true, details: { id: child.id, state: child.state } },
-				{ triggerTurn: true, deliverAs: "steer" },
-			);
+			const details = { id: child.id, state: child.state, key: ++deliveries };
+			// Mid-run it waits in Pi's steering queue, which Escape clears; tracked until it shows up.
+			if (ctx && !ctx.isIdle()) pending.set(details.key, { content, details });
+			pi.sendMessage({ customType: MESSAGE_TYPE, content, display: true, details }, { triggerTurn: true, deliverAs: "steer" });
 		},
+	});
+
+	// ── delivery: results queued mid-run must not be lost ──
+	type Delivery = { content: string; details: { id: number; state: string; key: number } };
+	const pending = new Map<number, Delivery>();
+	let deliveries = 0;
+	let stallAborted = false;
+	pi.on("message_start", (event) => {
+		const m = event.message as { role: string; customType?: string; details?: { key?: number } };
+		if (m.role === "custom" && m.customType === MESSAGE_TYPE && m.details?.key) pending.delete(m.details.key);
+	});
+	// Some models can stream empty reasoning forever while a result waits behind the response.
+	// End that response so the result is delivered.
+	pi.on("message_update", (event, c) => {
+		if (stallAborted || (!pending.size && !manager.active().length)) return;
+		const content = (event.message as { role: string; content?: { type: string; thinking?: string }[] }).content ?? [];
+		if (content.length < STALL_BLOCKS || content.some((b) => b.type !== "thinking")) return;
+		if (content.filter((b) => !b.thinking?.trim()).length < STALL_BLOCKS) return;
+		stallAborted = true;
+		c.hasUI && c.ui.notify("lean-subagents: the model stalled on empty reasoning; stopped the response", "warning");
+		c.abort();
+	});
+	pi.on("agent_settled", (event) => {
+		const stalled = stallAborted;
+		stallAborted = false;
+		if (!pending.size) return;
+		const lost = [...pending.values()];
+		pending.clear();
+		// After the user's Escape, keep the results in the chat without starting a turn; after a stall, continue.
+		const turn = stalled || !event.aborted;
+		lost.forEach((d, i) =>
+			pi.sendMessage(
+				{ customType: MESSAGE_TYPE, content: d.content, display: true, details: d.details },
+				{ triggerTurn: turn && i === lost.length - 1 },
+			),
+		);
 	});
 
 	// ── widget: one line per active child, redrawn at most every 250ms ──
@@ -94,14 +132,10 @@ export default function leanSubagents(pi: ExtensionAPI) {
 			name: "subagent_spawn",
 			label: "Spawn subagent",
 			description: [
-				"Start a subagent: a separate agent that works on `task` in the background while you keep working.",
-				"It has your tools (a role can narrow them), your skills and AGENTS.md, but not this conversation unless context is 'fork'. Write a self-contained task: goal, paths, constraints, and what to report back.",
-				"Its final answer arrives as a message when it finishes. Do not poll or sleep; continue with other work or end your turn. Use wait:true only when your very next step needs the result.",
-				config().timeoutMinutes > 0
-					? `Each run stops after ${config().timeoutMinutes} minutes (the child is warned first); subagent_send continues a stopped child with its context.`
-					: "",
-				"For parallel work, call subagent_spawn several times in one response, one task per area.",
-				"model: a tier name, 'provider/id', or a model id; overrides the role's model. If the user names a model or a tier ('a cheap model'), pass it here. Default: the role's model, else your model. 'cheap' always resolves.",
+				"Start a subagent that works on `task` in the background. It has your tools, skills and AGENTS.md but not this conversation (unless context is 'fork'), so write a self-contained task: goal, paths, constraints, what to report.",
+				"Its result arrives as a message: don't poll; keep working or end your turn. wait:true only if your next step needs it.",
+				"Parallel work: several subagent_spawn calls in one response.",
+				"model: a tier, 'provider/id' or model id; pass it when the user names one. Default: the role's model, else yours.",
 				roleLines.length ? `Roles (prefer one that fits; it sets model, tools and instructions):\n${roleLines.join("\n")}` : "No roles are configured; omit role.",
 				tierLines.length ? `Tiers (an ordered fallback chain; the first model that works is used):\n${tierLines.join("\n")}` : "",
 			]
