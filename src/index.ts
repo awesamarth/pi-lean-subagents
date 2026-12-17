@@ -57,6 +57,16 @@ export default function leanSubagents(pi: ExtensionAPI) {
 		c.hasUI && c.ui.notify("lean-subagents: the model stalled on empty reasoning; stopped the response", "warning");
 		c.abort();
 	});
+	// pi -p and --mode json exit once the agent settles, taking running children with them.
+	// Hold the exit until a child's result or question is queued for the agent (it then continues
+	// with it) or no child is left. Children end on their own time limit, so this ends too.
+	pi.on("agent_before_settle", async (_event, c) => {
+		if (c.mode !== "print" && c.mode !== "json") return;
+		const seen = deliveries;
+		while (deliveries === seen && manager.active().some((child) => child.awaited === 0)) {
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+	});
 	pi.on("agent_settled", (event) => {
 		const stalled = stallAborted;
 		stallAborted = false;

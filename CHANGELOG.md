@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.5] - 2026-12-17
+
+- `pi -p` and `--mode json` no longer exit while subagents are still running: Pi waits until a result (or a question) arrives, continues with it, and exits once every child has reported. Before, the run ended right after spawning and the results were lost.
+- A child that finished after its session shut down (exit, `/new`, reload) could crash Pi with "extension ctx is stale"; it now ends quietly.
+
 ## [0.1.4] - 2026-12-15
 
 - A result that arrives while the main agent is busy waits in Pi's steering queue, which Escape clears. It used to be lost there; now it is added to the chat after the run ends (without starting a turn when you pressed Escape), so the agent sees it on your next message.

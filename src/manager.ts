@@ -125,6 +125,8 @@ function childInstructions(minutes: number): string {
 export class Manager {
 	readonly children = new Map<number, Child>();
 	private nextId = 1;
+	/** Set once the session shuts down: runs that end afterwards must not touch the stale extension API. */
+	private disposed = false;
 	private listeners = new Set<() => void>();
 
 	constructor(private host: Host) {}
@@ -219,6 +221,7 @@ export class Manager {
 	}
 
 	async dispose() {
+		this.disposed = true;
 		const children = [...this.children.values()];
 		for (const c of children) c.stoppedBy = "agent";
 		await Promise.all(children.map((c) => this.stopJobs(c)));
@@ -228,6 +231,7 @@ export class Manager {
 	}
 
 	private pump() {
+		if (this.disposed) return;
 		const max = Math.max(1, this.host.config().maxConcurrent);
 		for (const c of this.children.values()) {
 			if (this.list().filter((x) => x.state === "running" || x.state === "asking").length >= max) break;
@@ -339,6 +343,7 @@ export class Manager {
 	}
 
 	private finish(child: Child) {
+		if (this.disposed) return;
 		void this.stopJobs(child);
 		const silent = child.awaited > 0 || child.stoppedBy === "agent";
 		if (!silent) this.host.notify(child, "finished");
